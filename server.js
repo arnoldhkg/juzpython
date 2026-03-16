@@ -5,10 +5,27 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 
 const app = express();
 app.use(cors());
+app.use(express.json());
 
-// Вставь сюда свой скопированный API ключ из Google AI Studio
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 const upload = multer({ storage: multer.memoryStorage() });
+
+// 🛡️ БРОНЯ: Супер-функция для вытаскивания JSON из любого мусора
+function extractJSON(rawText) {
+  try {
+    // Сначала пробуем очистить от маркдауна стандартно
+    let clean = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+    return JSON.parse(clean);
+  } catch (e) {
+    // Если ИИ добавил лишний текст, ищем строго от { до }
+    console.log("⚠️ Стандартный парсинг не удался, ищем скобки...");
+    const match = rawText.match(/\{[\s\S]*\}/);
+    if (match) {
+      return JSON.parse(match[0]);
+    }
+    throw new Error("JSON вообще не найден в ответе ИИ");
+  }
+}
 
 app.post('/api/parse-pdf', upload.single('file'), async (req, res) => {
   try {
@@ -16,24 +33,23 @@ app.post('/api/parse-pdf', upload.single('file'), async (req, res) => {
 
     console.log(`1. Файл алынды: ${req.file.originalname}`);
 
-    // Используем ту самую модель, которую ты нашел!
     const model = genAI.getGenerativeModel({ model: "gemini-3.1-flash-lite-preview" });
 
-    // Упаковываем PDF прямо в том виде, в котором он пришел (как картинку/документ)
     const filePart = {
       inlineData: {
         data: req.file.buffer.toString("base64"),
-        mimeType: "application/pdf", // Жестко указываем, что это PDF
+        mimeType: "application/pdf", 
       },
     };
 
+    // Немного усилил промпт, чтобы ИИ боялся писать лишнее
     const prompt = `Сен - бағдарламалау мұғалімінің қатал көмекшісісің. 
 Берілген файлдан (PDF немесе сурет) тек алғашқы 10 есепті тауып, JSON форматында қайтар.
 
 ҚАТАҢ ЕРЕЖЕЛЕР:
-1. ЕШҚАШАН дайын шешімді немесе жұмыс істейтін кодты жазба! Оқушы есепті өзі шығаруы керек.
-2. "code" өрісіне есептің шартын тек Python комментарийі (#) ретінде енгіз. "Кодты осында жазыңыз" немесе сол сияқты ешқандай артық нұсқаулық сөздер қоспа.
-3. Ешқандай қосымша мәтін немесе маркдаун (\`\`\`json) жазба. Тек таза JSON қайтар.
+1. ЕШҚАШАН дайын шешімді немесе жұмыс істейтін кодты жазба!
+2. "code" өрісіне есептің шартын тек Python комментарийі (#) ретінде енгіз.
+3. Ешқандай қосымша мәтін, сәлемдесу немесе маркдаун (\`\`\`json) жазба! ТЕК ҚАНА таза JSON қайтар. Бұл өте маңызды!
 
 Күтілетін JSON құрылымы:
 {
@@ -49,34 +65,32 @@ app.post('/api/parse-pdf', upload.single('file'), async (req, res) => {
 
     console.log('2. Gemini-ге жіберілуде (күте тұрыңыз)...');
     
-    // Отправляем и промпт, и сам файл одновременно
     const result = await model.generateContent([prompt, filePart]);
     const response = await result.response;
-    let text = response.text();
+    const text = response.text();
 
     console.log('--- ЖАУАП GEMINI ---');
     console.log(text);
 
-    // Очищаем от случайных маркдаун-тегов
-    text = text.replace(/```json/g, '').replace(/```/g, '').trim();
-
-    const jsonResponse = JSON.parse(text);
+    // Используем нашу броню
+    const jsonResponse = extractJSON(text);
     
     if (!jsonResponse.tasks || jsonResponse.tasks.length === 0) {
       return res.status(200).json({ tasks: [], message: 'Есептер табылмады' });
     }
 
-    // 🛡️ ҚАТАҢ ШЕКТЕУ: ИИ неше есеп тапса да, біз тек алғашқы 10 есепті аламыз
     const finalTasks = jsonResponse.tasks.slice(0, 10);
 
     res.json({ tasks: finalTasks });
     console.log(`✅ ${finalTasks.length} есеп сәтті жіберілді!`);
 
   } catch (error) {
-    console.error('❌ Қате:', error);
+    // Теперь мы будем видеть в логах Render, почему именно произошла ошибка
+    console.error('❌ Қате детальдары:', error.message || error);
     res.status(500).json({ error: 'Серверде қате кетті немесе ИИ файлды оқи алмады.' });
   }
 });
 
-const PORT = 3001;
-app.listen(PORT, () => console.log(`🚀 Gemini бэкенді дайын: http://localhost:${PORT}`));
+// Render сам выдает нужный порт через process.env.PORT, это важно для стабильности
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, () => console.log(`🚀 Gemini бэкенді дайын. Порт: ${PORT}`));
